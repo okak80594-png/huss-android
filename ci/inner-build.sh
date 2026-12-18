@@ -20,9 +20,21 @@ if ! grep -qE 'Activation processed successfully|Serial number assigned to|ASSIG
 fi
 echo "=== ACTIVATION OK"
 echo "=== BUILD"
-unity-editor -nographics -quit -batchmode -accept-apiupdate -logFile /dev/stdout \
-  -projectPath "$PROJECT" -buildTarget Android -executeMethod HussBuild.PerformBuild
-RC=$?
+RC=1
+for attempt in 1 2 3 4 5; do
+  BLOG=$(mktemp)
+  unity-editor -nographics -quit -batchmode -accept-apiupdate -logFile /dev/stdout \
+    -projectPath "$PROJECT" -buildTarget Android -executeMethod HussBuild.PerformBuild 2>&1 | tee "$BLOG"
+  RC=${PIPESTATUS[0]}
+  echo "=== BUILD ATTEMPT $attempt EXIT $RC"
+  if [ "$RC" -eq 0 ]; then break; fi
+  if grep -qE 'status code 429|Too Many Requests|Could not GET|Could not resolve all files|Connect timed out|Read timed out|Could not download' "$BLOG"; then
+    echo "=== MAVEN RATE LIMIT/NETWORK ERROR, retry $attempt in 30s"
+    sleep 30
+    continue
+  fi
+  break
+done
 echo "=== BUILD EXIT $RC"
 echo "=== RETURN LICENSE"
 RET=$(mktemp)
