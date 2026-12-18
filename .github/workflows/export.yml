@@ -1,0 +1,79 @@
+name: Export HUSS project with AssetRipper
+
+on:
+  workflow_dispatch:
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+
+      - name: Download AssetRipper
+        run: |
+          mkdir -p /tmp/ar
+          cd /tmp/ar
+          curl -L --retry 3 -o ar.tar.xz https://github.com/AssetRipper/AssetRipper/releases/download/2.0.0/AssetRipper_linux_x64.tar.xz
+          tar -xJf ar.tar.xz
+          chmod +x AssetRipper.GUI.Free
+          ./AssetRipper.GUI.Free --version || true
+
+      - name: Download HUSS archive chunks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/dl
+          gh release download src --repo "$GITHUB_REPOSITORY" --pattern 'huss_huss_huss_v21.zip.part*' --dir /tmp/dl
+          ls -l /tmp/dl | head
+          cat /tmp/dl/huss_huss_huss_v21.zip.part* > /tmp/huss.zip
+          ls -lh /tmp/huss.zip
+          7z x /tmp/huss.zip -o/tmp/game -y > /dev/null
+          find /tmp/game -maxdepth 2 -type d | head -20
+          find /tmp/game -maxdepth 2 -name '*.exe' | head
+
+      - name: Run AssetRipper export
+        run: |
+          cd /tmp/ar
+          ./AssetRipper.GUI.Free --headless --port 8125 --log-path /tmp/ar/ar.log > /tmp/ar/srv.out 2>&1 &
+          echo $! > /tmp/ar/ar.pid
+          for i in $(seq 1 60); do
+            if curl -s --max-time 2 -o /dev/null http://127.0.0.1:8125/; then break; fi
+            sleep 1
+          done
+          curl -s -o /dev/null -w "settings:%{http_code}\n" --max-time 30 -X POST -H "Content-Type: application/x-www-form-urlencoded" --data @/tmp/huss_repo/ci/settings_l3.txt http://127.0.0.1:8125/Settings/Update || true
+          curl -s -o /dev/null -w "settings2:%{http_code}\n" --max-time 30 -X POST -H "Content-Type: application/x-www-form-urlencoded" --data @ci/settings_l3.txt http://127.0.0.1:8125/Settings/Update || true
+          GAME_DIR=$(find /tmp/game -maxdepth 1 -mindepth 1 -type d | head -1)
+          if [ -z "$GAME_DIR" ]; then GAME_DIR=/tmp/game; fi
+          echo "GAME_DIR=$GAME_DIR"
+          curl -s -o /tmp/load.out -w "LOAD:%{http_code} time:%{time_total}\n" --max-time 1800 -X POST --data-urlencode "path=$GAME_DIR" http://127.0.0.1:8125/LoadFolder || true
+          tail -30 /tmp/ar/ar.log || true
+          mkdir -p /tmp/export
+          curl -s -o /tmp/export.out -w "EXPORT:%{http_code} time:%{time_total}\n" --max-time 1800 -X POST --data-urlencode "path=/tmp/export" http://127.0.0.1:8125/Export/UnityProject || true
+          tail -40 /tmp/ar/ar.log || true
+          kill $(cat /tmp/ar/ar.pid) 2>/dev/null || true
+          ls -la /tmp/export || true
+          ls -la /tmp/export/ExportedProject || true
+          test -d /tmp/export/ExportedProject/Assets
+
+      - name: Pack exported project
+        run: |
+          cd /tmp/export
+          du -sh ExportedProject
+          find ExportedProject -maxdepth 2 -type d | head -40
+          7z a -mx=5 /tmp/huss_export.7z ExportedProject > /tmp/7z.log
+          ls -lh /tmp/huss_export.7z
+
+      - name: Upload exported project
+        uses: actions/upload-artifact@v4
+        with:
+          name: huss-export
+          path: /tmp/huss_export.7z
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
