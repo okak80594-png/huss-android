@@ -1,0 +1,70 @@
+name: Build HUSS Android APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Unity Android build
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: false
+          swap-storage: false
+
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Download HUSS project
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dl
+          gh release download project --repo "$GITHUB_REPOSITORY" --pattern "huss_project.7z*" --dir dl
+          ls -lh dl
+          cat dl/huss_project.7z.part* > /tmp/huss_project.7z 2>/dev/null || cp dl/huss_project.7z /tmp/huss_project.7z
+          ls -lh /tmp/huss_project.7z
+          7z x /tmp/huss_project.7z -y > /dev/null
+          mkdir -p ExportedProject/Assets/Editor
+          cp ci/HussBuild.cs ExportedProject/Assets/Editor/HussBuild.cs
+          ls -la ExportedProject | head -20
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: ExportedProject/Library
+          key: huss-library-v1-${{ github.run_id }}
+          restore-keys: |
+            huss-library-v1-
+
+      - name: Pull Unity image
+        run: docker pull unityci/editor:ubuntu-2022.3.62f3-android-3
+
+      - name: Activate license, build, return license
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          timeout 175m docker run --rm --shm-size=2g \
+            -e UNITY_EMAIL -e UNITY_PASSWORD \
+            -v "$GITHUB_WORKSPACE":/project \
+            -w /project \
+            unityci/editor:ubuntu-2022.3.62f3-android-3 \
+            bash /project/ci/inner-build.sh
+
+      - name: Upload APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: huss-apk
+          path: ExportedProject/build/Android/*.apk
+          if-no-files-found: warn
+          retention-days: 14
